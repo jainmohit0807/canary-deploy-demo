@@ -1,0 +1,104 @@
+name: Canary Deployment
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to deploy (e.g. 1.2.0)'
+        required: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Run tests
+        run: ./mvnw clean verify
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+          else
+            echo "version=${{ github.sha }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            --build-arg APP_VERSION=${{ steps.version.outputs.version }} \
+            -t canary-deploy-demo:${{ steps.version.outputs.version }} \
+            -t canary-deploy-demo:latest .
+
+      - name: Save image as artifact
+        run: |
+          docker save canary-deploy-demo:${{ steps.version.outputs.version }} \
+            | gzip > canary-image.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: canary-image
+          path: canary-image.tar.gz
+          retention-days: 1
+
+  canary-deploy:
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    environment: production
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: canary-image
+
+      - name: Load Docker image
+        run: gunzip -c canary-image.tar.gz | docker load
+
+      - name: Start stable + canary instances
+        run: docker compose up -d
+
+      - name: Wait for services to become healthy
+        run: |
+          echo "Waiting for services..."
+          sleep 30
+          chmod +x ./scripts/*.sh
+          ./scripts/health-check.sh
+
+      - name: Run canary deployment (10% → 50% → 100%)
+        env:
+          ERROR_THRESHOLD: 5
+          SOAK_SECONDS: 15
+        run: ./scripts/canary-deploy.sh "${{ needs.build-and-test.outputs.version }}"
+
+      - name: Capture deployment report
+        if: always()
+        run: ./scripts/health-check.sh
+
+      - name: Rollback on failure
+        if: failure()
+        run: ./scripts/rollback.sh

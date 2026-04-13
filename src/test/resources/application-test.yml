@@ -1,0 +1,7 @@
+app:
+  version: test
+
+canary:
+  enabled: false
+  error-threshold-percent: 5.0
+  min-requests-before-decision: 10

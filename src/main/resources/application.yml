@@ -1,0 +1,32 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: canary-deploy-demo
+
+app:
+  version: ${APP_VERSION:1.0.0}
+
+canary:
+  enabled: ${CANARY_ENABLED:false}
+  error-threshold-percent: 5.0
+  min-requests-before-decision: 100
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: canary-deploy-demo
+
+logging:
+  level:
+    com.mohitjain.canary: DEBUG
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - [v${app.version}] %msg%n"
